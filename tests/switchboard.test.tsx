@@ -39,16 +39,12 @@ test('the Mods pane lists each mod with its line and hint', async ($, on) => {
 
 test('a hidden mod is left out of the band above the prompt', async ($, on) => {
   seed(on, { hidden: ['ember'] })
-  on('ui.render', ($: any, e: any) => {
-    const { Box, Text } = $.ui.resolve(e)
-    return Box({
-      key: 'band-stack',
-      flexDirection: 'column',
-      children: [Box({ key: 'handoff', children: [Text({ children: 'handoff card' })] }), Box({ key: 'ember', children: [Text({ children: 'ember card' })] })],
-    })
-  })
-
-  const ui = await $.ui.mount({ plugin: 'switchboard', component: 'AbovePrompt', requestId: 'band', surface: 'desktop', props: { hasSurvey: false } } as never)
+  // Claude Code 2.1.341 stacks one row per plugin in AbovePromptList; Switchboard passes on all but the hidden ones.
+  const rows = [
+    { plugin: 'handoff@example-mods', tree: { type: 'Text', props: {}, children: ['handoff card'] } },
+    { plugin: 'ember@claude-code-ember', tree: { type: 'Text', props: {}, children: ['ember card'] } },
+  ]
+  const ui = await $.ui.mount({ plugin: 'switchboard', component: 'AbovePromptList', surface: 'desktop', props: { rows, hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 }, view: {} } } as never)
   expect((await ui.find({ type: 'Text', text: /handoff/ }))?.text).toBe('handoff card')
   expect(await ui.find({ type: 'Text', text: /ember/ })).toBeUndefined()
   await ui.unmount()

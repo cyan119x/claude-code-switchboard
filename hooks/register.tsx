@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, RenderElement } from 'claude-code'
+import type { EngineInterface, Register, RenderElement, Timer } from 'claude-code'
 
 import type { SwitchboardMod } from '../types'
 
@@ -51,7 +51,8 @@ const paneOwner = new Map<string, string>()
 
 let settingsSnapshot = ''
 let sharedSnapshot = ''
-let stopPoll: (() => void) | null = null
+// $.clock.every answers a Timer whose cancel() stops it (Claude Code 2.1.341); calling the Timer itself throws.
+let pollTimer: Timer | null = null
 
 // ---------------------------------------------------------------------------------------------------------
 // Files
@@ -253,7 +254,6 @@ async function poll($: EngineInterface): Promise<void> {
 // Drawing
 
 const BLANK = '⠀'
-const STACK = 'band-stack'
 const INK = '<style>.i{stroke:#5f5e5a}.f{fill:#5f5e5a}@media (prefers-color-scheme: dark){.i{stroke:#c3c2b7}.f{fill:#c3c2b7}}</style>'
 
 const ICON_PATHS: Record<string, string> = {
@@ -284,23 +284,12 @@ function eyeSvg(isHidden: boolean, isOn: boolean): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="30" height="26" viewBox="0 0 26 26" fill="none" stroke-width="1.4" stroke-linecap="round" opacity="${isOn ? 1 : 0.4}">${INK}<style>.b{stroke:#e4e3de}@media (prefers-color-scheme: dark){.b{stroke:#46453f}}</style><rect class="b" x=".5" y=".5" width="25" height="25" rx="6"/>${eye}${slash}</svg>`
 }
 
-type Owned = { type?: unknown; props?: { key?: unknown; group?: { plugin?: unknown } }; children?: unknown }
+/** A plugin's name without its marketplace: rows and panes may name either. */
+const bare = (plugin: string) => plugin.split('@')[0] ?? plugin
 
-function ownerOf(piece: unknown): string | undefined {
-  if (typeof piece !== 'object' || piece === null) return undefined
-  const props = (piece as Owned).props
-  if (typeof props?.group?.plugin === 'string') return props.group.plugin
-  return typeof props?.key === 'string' ? props.key : undefined
-}
-
-function stackPieces(rest: unknown): unknown[] {
-  if (rest === null || rest === undefined || rest === false) return []
-  const node = rest as Owned
-  if (typeof rest === 'object' && node.type === 'Box' && node.props?.key === STACK && Array.isArray(node.children)) {
-    return node.children
-  }
-  return [rest]
-}
+/** Whether a plugin is on the hidden list, named with or without its marketplace. */
+const isHiddenIn = (list: readonly string[], plugin: string | undefined) =>
+  plugin !== undefined && plugin !== SELF && (list.includes(plugin) || list.includes(bare(plugin)))
 
 export const register: Register = on => {
   // A folder mod switched off is refused when it loads. Installed mods are off through settings instead.
@@ -320,8 +309,8 @@ export const register: Register = on => {
     settingsSnapshot = JSON.stringify(await enabledPlugins($))
     sharedSnapshot = JSON.stringify(await readShared($))
     await refresh($)
-    stopPoll?.()
-    stopPoll = $.clock.every(POLL_MS, () => void poll($).catch(() => undefined))
+    pollTimer?.cancel()
+    pollTimer = $.clock.every(POLL_MS, () => void poll($).catch(() => undefined))
     return result
   })
 
@@ -342,26 +331,21 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('ui.render', { component: 'Pane' }, async ($, e, next) => {
-    const owner = paneOwner.get(e.requestId)
-    if (e.requestId === PANE || owner === undefined || !(await read($, hidden)).includes(owner)) return next(e)
+  // Every plugin's panes (plugin: '*'): from Claude Code 2.1.341 a hook that names no plugin hears only its own.
+  on('ui.render', { component: 'Pane', plugin: '*' }, async ($, e, next) => {
+    const owner = e.plugin ?? paneOwner.get(e.requestId)
+    if (e.requestId === PANE || !isHiddenIn(await read($, hidden), owner)) return next(e)
     const { Text } = $.ui.resolve(e)
     return <Text dimColor>Hidden in Switchboard. Open /mods to show it.</Text>
   })
 
-  // Above the prompt: the pieces of hidden mods are left out; everything else is passed on as it came.
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const rest = await next(e)
+  // Above the prompt: the rows of hidden mods are left out; everything else is passed on as it came. Claude Code
+  // 2.1.341 asks each plugin for its own row and stacks them in AbovePromptList, where a row is taken away.
+  on('ui.render', { component: 'AbovePromptList' }, async ($, e, next) => {
     const list = await read($, hidden)
-    if (list.length === 0) return rest
-    const pieces = stackPieces(rest)
-    const kept = pieces.filter(piece => {
-      const owner = ownerOf(piece)
-      return owner === undefined || !list.includes(owner)
-    })
-    if (kept.length === pieces.length) return rest
-    const { Box } = $.ui.resolve(e)
-    return Box({ key: STACK, flexDirection: 'column', rowGap: 'sm', children: kept as never[] })
+    if (list.length === 0) return next(e)
+    const rows = e.props.rows.filter(row => !isHiddenIn(list, row.plugin))
+    return next(rows.length === e.props.rows.length ? e : { ...e, props: { ...e.props, rows } })
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

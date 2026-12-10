@@ -1,6 +1,6 @@
 {
   "name": "switchboard",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "One pane for every mod: see what is installed, switch a mod off in every chat, or hide its panel and band while it keeps running. /mods to open.",
   "types": "./types/index.d.ts",
   "author": {
